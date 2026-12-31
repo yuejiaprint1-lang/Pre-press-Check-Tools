@@ -1,0 +1,523 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>岳佳印刷設計｜送印檢查工具</title>
+<style>
+:root{--ink:#1d2430;--mut:#667085;--line:#e3e6ea;--bg:#f5f6f8;--ok:#127a43;--warn:#a35f00;--bad:#b4231f}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.65 system-ui,"Noto Sans TC","Microsoft JhengHei",sans-serif}
+main{max-width:860px;margin:0 auto;padding:24px 16px 60px}
+h1{font-size:1.6rem;margin:0}h2{font-size:1.15rem;margin:0 0 8px;word-break:break-all}
+.sub{color:var(--mut);margin:4px 0 16px}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:18px;margin-bottom:16px}
+label{display:inline-block;margin:0 14px 6px 0}
+input[type=number]{width:90px;padding:6px;border:1px solid #c7ccd4;border-radius:6px;font:inherit}
+#drop{display:block;margin:0 0 16px;border:2px dashed #9aa4b2;border-radius:12px;padding:34px 16px;text-align:center;background:#fff;cursor:pointer}
+#drop.on{border-color:#2563eb;background:#eef4ff}
+button{font:inherit;padding:8px 14px;border-radius:8px;border:1px solid #c7ccd4;background:#fff;cursor:pointer}
+.item{border-left:5px solid;border-radius:6px;padding:10px 12px;margin:10px 0;background:#fafbfc}
+.ok{border-color:var(--ok)}.warn{border-color:var(--warn)}.bad{border-color:var(--bad)}
+.ok b{color:var(--ok)}.warn b{color:var(--warn)}.bad b{color:var(--bad)}
+.item div{font-size:.95rem}
+details{margin-top:6px;font-size:.93rem}summary{cursor:pointer;color:#1d4ed8}
+details ul{padding-left:20px;margin:6px 0}
+.pv{display:flex;flex-wrap:wrap;gap:12px}
+.pv figure{margin:0;text-align:center;font-size:.85rem;color:var(--mut)}
+.pv canvas{max-width:100%;border:1px solid var(--line);background:#fff}
+</style>
+</head>
+<body>
+<main>
+<h1>岳佳印刷設計｜送印檢查工具</h1>
+<p class="sub">上傳前先自我檢查。檔案只在您的電腦內分析，<strong>不會上傳或傳送給任何人</strong>。</p>
+
+<div class="card">
+  <div><strong>① 成品尺寸（裁切後，mm）</strong></div>
+  <label>寬 <input id="w" type="number" min="1" step="0.1" placeholder="例 90"></label>
+  <label>高 <input id="h" type="number" min="1" step="0.1" placeholder="例 54"></label>
+  <div><strong>② 本次訂單的後加工</strong></div>
+  <div id="fin"></div>
+</div>
+
+<label id="drop">
+  <strong>③ 點此選擇檔案，或把檔案拖進來</strong><br>
+  支援 PDF、AI（需勾選 PDF 相容）、JPG、PNG。後加工版若是另一個檔案，請一起選取。
+  <input id="file" type="file" multiple accept=".pdf,.ai,.jpg,.jpeg,.png" hidden>
+</label>
+
+<div id="status" role="status"></div>
+<div id="out"></div>
+<p><button id="copy" hidden>複製檢查報告</button></p>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script>
+"use strict";
+/* ===== 可依公司規定調整 ===== */
+const BLEED = 3;          // 出血 mm
+const TOL = 0.3;          // 尺寸容許誤差 mm
+const MIN_DPI = 300;      // 建議解析度
+const LOW_DPI = 200;      // 低於此值判定不合格
+const FINISH = {
+  "刀模／軋型": /刀模|刀線|軋|模切|die|cut|dieline/i,
+  "壓線／折線": /壓線|折線|摺線|crease|fold/i,
+  "燙金／燙銀": /燙|foil|hot.?stamp|gold|silver/i,
+  "局部上光 UV": /uv|上光|亮油|局部|varnish|gloss/i,
+  "打凸／打凹": /打凸|打凹|浮雕|起鼓|emboss|deboss/i,
+  "白墨": /白墨|white/i
+};
+/* ============================ */
+
+const HELP = {
+  outline: ["轉外框（建議做法）", [
+    "Illustrator：先全部解鎖並顯示（Ctrl+Alt+2、Ctrl+Alt+3）→ 全選 → 文字 > 建立外框（Ctrl+Shift+O）。請另存新檔，保留可編輯的原稿。",
+    "InDesign：選取文字框 → 文字 > 建立外框（Ctrl+Shift+O）。頁數多時建議改用嵌入字型。"]],
+  embed: ["如何讓 PDF 夾帶（嵌入）字型", [
+    "Illustrator：另存新檔 > PDF > 預設集選「PDF/X-1a:2001」。",
+    "InDesign：檔案 > 轉存 > Adobe PDF（列印）> 預設集選「PDF/X-1a:2001」。",
+    "Word（Windows）：檔案 > 另存新檔 > PDF > 選項 > 勾選「符合 PDF/A」。",
+    "若字型授權禁止嵌入，請改用其他字型，或在繪圖軟體中轉外框。",
+    "確認方式：Acrobat > 檔案 > 內容 > 字型，每個字型後面應標示「嵌入」或「嵌入子集」。"]],
+  pdfOutline: ["只有 PDF 檔時如何轉外框（Acrobat Pro）", [
+    "先確認字型已嵌入（檔案 > 內容 > 字型）。未嵌入的字型會被替代，請回原始檔處理。請另存新檔再操作。",
+    "先加一個透明浮水印：編輯 PDF > 浮水印 > 新增，任意輸入一個字，不透明度設 0%，套用到所有頁面。",
+    "開啟「印刷製作」>「平面化工具預視」，勾選「將所有文字轉換為外框」，套用範圍選「文件中的所有頁面」，按「套用」後存檔。",
+    "完成後到 檔案 > 內容 > 字型，清單應為空白；再放大檢查文字與版面是否正常。不同版本的 Acrobat，選單名稱可能略有差異。"]],
+  wordPdf: ["Word 轉 PDF 並嵌入字型（Adobe PDF 印表機）", [
+    "需安裝 Adobe Acrobat。Word 開啟檔案 > 檔案 > 列印，印表機選「Adobe PDF」。",
+    "進入印表機內容的 Adobe PDF 設定：取消勾選「不發送字型到 Adobe PDF」，預設設定選「印刷品質」。",
+    "按預設設定旁的「編輯」>「字型」：勾選嵌入所有字型，子集化百分比設 100%。",
+    "按「確定」列印，選擇儲存位置與檔名，完成後在 Acrobat 檢查版面。",
+    "這個方法是嵌入字型，不是轉外框；也不會把顏色轉成 CMYK。"]],
+  color: ["如何轉成 CMYK", [
+    "Illustrator：檔案 > 文件色彩模式 > CMYK；再全選 > 編輯 > 編輯色彩 > 轉換為 CMYK。置入的圖片需在 Photoshop 轉好後重新置入。",
+    "Photoshop：影像 > 模式 > CMYK 色彩。",
+    "InDesign：轉存 PDF >「輸出」頁籤 > 色彩轉換選「轉換為目的地」，目的地選 CMYK 描述檔。",
+    "Canva：下載 > PDF 列印 > 色彩設定檔選 CMYK（可能需付費方案）。Word 無法輸出 CMYK。",
+    "轉換後鮮豔的螢光色、藍紫色會變暗，請重新確認顏色。黑色小字請用單色黑 K100。"]],
+  bleed: ["如何製作 3mm 出血", [
+    "文件尺寸設為成品尺寸，出血四邊各設 3mm；底色與滿版圖片要拉到出血線。重要文字距裁切線至少 3mm。",
+    "Illustrator：檔案 > 文件設定 > 出血 3mm；轉存 PDF 時在「標記和出血」勾選「使用文件出血設定」。",
+    "InDesign：轉存 PDF >「標記和出血」> 勾選「使用文件出血設定」。",
+    "Canva：下載 > PDF 列印 > 勾選「裁切標記和出血」。"]],
+  dpi: ["解析度不足怎麼辦", [
+    "請換用原始大圖，以實際印刷尺寸 300dpi 為準。",
+    "直接在 Photoshop 把數值改高，並不會讓模糊的圖變清晰。"]],
+  finish: ["後加工版怎麼做", [
+    "方法一（建議）：另存一個檔案，只放後加工圖形，用 K100 單色黑，尺寸與位置和印刷檔完全相同，檔名註明「燙金」「刀模」等。",
+    "方法二：同一檔案內建立特別色（Spot Color），色票名稱取為「刀模」「燙金」等，並設定疊印；放在獨立圖層。",
+    "注意：PDF/X-1a 不保留圖層，若用圖層區分，請同時使用特別色或另存檔案。"]]
+};
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const mm = pt => pt * 25.4 / 72;
+
+/* ---------- PDF 內容串流解析 ---------- */
+function tokenize(bytes, onOp){
+  let i = 0; const n = bytes.length, args = [], stack = [];
+  const ws = c => c===0||c===9||c===10||c===12||c===13||c===32;
+  const delim = c => ws(c)||"()<>[]{}/%".includes(String.fromCharCode(c));
+  const push = v => (stack.length ? stack[stack.length-1] : args).push(v);
+  const word = () => { let s=""; while(i<n && !delim(bytes[i])) s+=String.fromCharCode(bytes[i++]); return s; };
+  while(i<n){
+    const c = bytes[i];
+    if(ws(c)) i++;
+    else if(c===37){ while(i<n && bytes[i]!==10 && bytes[i]!==13) i++; }
+    else if(c===40){ let d=1; i++; while(i<n&&d){ if(bytes[i]===92) i++; else if(bytes[i]===40) d++; else if(bytes[i]===41) d--; i++; } push({str:1}); }
+    else if(c===60 && bytes[i+1]===60){ i+=2; }
+    else if(c===62 && bytes[i+1]===62){ i+=2; }
+    else if(c===60){ while(i<n && bytes[i]!==62) i++; i++; push({str:1}); }
+    else if(c===91){ stack.push([]); i++; }
+    else if(c===93){ i++; const a=stack.pop(); if(a) push(a); }
+    else if(c===47){ i++; push({name:word().replace(/#([0-9a-fA-F]{2})/g,(_,h)=>String.fromCharCode(parseInt(h,16)))}); }
+    else {
+      const w = word();
+      if(!w){ i++; continue; }
+      if(/^[+-]?(\d+\.?\d*|\.\d+)$/.test(w)) push(parseFloat(w));
+      else if(w==="true"||w==="false"||w==="null") push(w);
+      else if(w==="ID"){ // 內嵌影像
+        const info = args.slice();
+        i++; while(i<n && !(bytes[i]===69&&bytes[i+1]===73&&ws(bytes[i-1])&&(i+2>=n||ws(bytes[i+2])))) i++;
+        i+=2; onOp("INLINE", info); args.length=0; stack.length=0;
+      }
+      else if(!stack.length){ onOp(w, args); args.length=0; }
+    }
+  }
+}
+
+function decodeName(s){
+  try{ const b = Uint8Array.from(s, c=>c.charCodeAt(0));
+    try{ return new TextDecoder("utf-8",{fatal:true}).decode(b); }
+    catch(e){ return new TextDecoder("big5",{fatal:true}).decode(b); }
+  }catch(e){ return s; }
+}
+
+async function analyzePDF(buf){
+  const L = window.PDFLib;
+  const {PDFName,PDFDict,PDFArray,PDFNumber,PDFRawStream,PDFStream} = L;
+  const doc = await L.PDFDocument.load(buf, {updateMetadata:false});
+  const ctx = doc.context;
+  const R = {pages:[], fonts:new Map(), rgb:new Set(), lab:new Set(), spots:new Set(), layers:[], images:[], whiteOP:false, errors:new Set(), annots:0};
+  const look = o => o===undefined ? undefined : ctx.lookup(o);
+  const get = (d,k) => d instanceof PDFDict ? look(d.get(PDFName.of(k))) : undefined;
+  const nameOf = o => o instanceof PDFName ? decodeName(o.decodeText ? o.asString().slice(1).replace(/#([0-9a-fA-F]{2})/g,(_,h)=>String.fromCharCode(parseInt(h,16))) : String(o).slice(1)) : "";
+  const num = o => o instanceof PDFNumber ? o.asNumber() : 0;
+  const data = s => s instanceof PDFRawStream ? L.decodePDFRawStream(s).decode() : (s.getUnencodedContents ? s.getUnencodedContents() : s.getContents());
+
+  // 回傳 {kind, spots[]}
+  function space(cs, res, depth=0){
+    if(depth>6) return {kind:"other",spots:[]};
+    cs = look(cs);
+    if(cs instanceof PDFName){
+      const s = nameOf(cs);
+      if(s==="DeviceRGB"||s==="RGB") return {kind:"rgb",spots:[]};
+      if(s==="DeviceCMYK"||s==="CMYK") return {kind:"cmyk",spots:[]};
+      if(s==="DeviceGray"||s==="G") return {kind:"gray",spots:[]};
+      if(s==="Pattern") return {kind:"pattern",spots:[]};
+      const named = get(get(res,"ColorSpace"), cs.asString().slice(1));
+      return named ? space(named,res,depth+1) : {kind:"other",spots:[]};
+    }
+    if(!(cs instanceof PDFArray)) return {kind:"other",spots:[]};
+    const t = nameOf(look(cs.get(0)));
+    if(t==="ICCBased"){ const s=look(cs.get(1)); const N=num(get(s.dict,"N")); return {kind:N===3?"rgb":N===4?"cmyk":"gray",spots:[]}; }
+    if(t==="CalRGB") return {kind:"rgb",spots:[]};
+    if(t==="CalGray") return {kind:"gray",spots:[]};
+    if(t==="Lab") return {kind:"lab",spots:[]};
+    if(t==="Indexed"||t==="I") return space(cs.get(1),res,depth+1);
+    if(t==="Pattern") return cs.size()>1 ? space(cs.get(1),res,depth+1) : {kind:"pattern",spots:[]};
+    if(t==="Separation"||t==="DeviceN"){
+      const a = look(cs.get(1));
+      const names = t==="Separation" ? [nameOf(a)] : a.asArray().map(x=>nameOf(look(x)));
+      const spots = names.filter(x=>!["Cyan","Magenta","Yellow","Black","All","None"].includes(x));
+      return {kind:spots.length?"spot":"cmyk", spots};
+    }
+    return {kind:"other",spots:[]};
+  }
+  function use(sp, page){
+    if(sp.kind==="rgb") R.rgb.add(page);
+    if(sp.kind==="lab") R.lab.add(page);
+    sp.spots.forEach(s=>R.spots.add(s));
+  }
+  function addFont(font, page){
+    if(!(font instanceof PDFDict)) return;
+    const type = nameOf(get(font,"Subtype"));
+    let target = font;
+    if(type==="Type0"){ const d=get(font,"DescendantFonts"); if(d) target=look(d.get(0)); }
+    const desc = get(target,"FontDescriptor");
+    const embedded = type==="Type3" || !!(desc && ["FontFile","FontFile2","FontFile3"].some(k=>desc.has(PDFName.of(k))));
+    const name = (nameOf(get(font,"BaseFont"))||"未命名字型").replace(/^[A-Z]{6}\+/,"");
+    const old = R.fonts.get(name+embedded) || {name,embedded,pages:new Set()};
+    old.pages.add(page); R.fonts.set(name+embedded, old);
+  }
+  function image(dict, res, page, ctm){
+    const g = (a,b) => get(dict,a) ?? get(dict,b);
+    const w=num(g("Width","W")), h=num(g("Height","H"));
+    const mask = String(g("ImageMask","IM"))==="true";
+    const cs = g("ColorSpace","CS");
+    if(!mask && cs) use(space(cs,res), page);
+    const wi = Math.hypot(ctm[0],ctm[1])/72, hi = Math.hypot(ctm[2],ctm[3])/72;
+    if(wi>0.2 && hi>0.2) R.images.push({page, dpi:Math.round(Math.min(w/wi,h/hi)), mask});
+  }
+  const mul = (m,c) => [m[0]*c[0]+m[1]*c[2], m[0]*c[1]+m[1]*c[3], m[2]*c[0]+m[3]*c[2], m[2]*c[1]+m[3]*c[3], m[4]*c[0]+m[5]*c[2]+c[4], m[4]*c[1]+m[5]*c[3]+c[5]];
+  const gray = {kind:"gray",spots:[]};
+
+  function run(bytes, res, page, init, seen){
+    let gs = {ctm:[1,0,0,1,0,0], fill:gray, stroke:gray, font:null, tr:0, op:false, white:false, ...init};
+    const saved = [];
+    const paint = (f,s) => {
+      if(f){ use(gs.fill,page); if(gs.op && gs.white) R.whiteOP=true; }
+      if(s) use(gs.stroke,page);
+    };
+    const xo = name => get(get(res,"XObject"), name);
+    const form = (s, state) => {
+      if(seen.has(s) || seen.size>20) return;
+      seen.add(s);
+      const m = get(s.dict,"Matrix");
+      const ctm = m ? mul(m.asArray().map(x=>num(look(x))), state.ctm) : state.ctm;
+      try{ run(data(s), get(s.dict,"Resources")||res, page, {...state,ctm}, seen); }
+      catch(e){ R.errors.add(page); }
+      seen.delete(s);
+    };
+    const setColor = (key, a) => {
+      const last = a[a.length-1];
+      if(last && last.name){
+        const p = get(get(res,"Pattern"), last.name);
+        if(p instanceof PDFStream) form(p, {ctm:gs.ctm});
+        else if(p){ const sh=get(p,"Shading"); if(sh) use(space(get(sh.dict||sh,"ColorSpace"),res),page); }
+      }
+    };
+    tokenize(bytes, (op,a) => {
+      switch(op){
+        case "q": saved.push({...gs}); break;
+        case "Q": if(saved.length) gs=saved.pop(); break;
+        case "cm": gs.ctm = mul(a.slice(-6), gs.ctm); break;
+        case "rg": gs.fill={kind:"rgb",spots:[]}; gs.white=a.every(v=>v===1); break;
+        case "RG": gs.stroke={kind:"rgb",spots:[]}; break;
+        case "k": gs.fill={kind:"cmyk",spots:[]}; gs.white=a.every(v=>v===0); break;
+        case "K": gs.stroke={kind:"cmyk",spots:[]}; break;
+        case "g": gs.fill=gray; gs.white=a[0]===1; break;
+        case "G": gs.stroke=gray; break;
+        case "cs": gs.fill=space(PDFName.of(a[0].name),res); gs.white=false; break;
+        case "CS": gs.stroke=space(PDFName.of(a[0].name),res); break;
+        case "sc": case "scn": setColor("fill",a); break;
+        case "SC": case "SCN": setColor("stroke",a); break;
+        case "gs": { const e=get(get(res,"ExtGState"), a[0].name); const o=get(e,"op")??get(e,"OP"); if(o!==undefined) gs.op=String(o)==="true"; break; }
+        case "f": case "F": case "f*": paint(1,0); break;
+        case "S": case "s": paint(0,1); break;
+        case "B": case "B*": case "b": case "b*": paint(1,1); break;
+        case "Tf": gs.font=get(get(res,"Font"), a[0].name); break;
+        case "Tr": gs.tr=a[0]; break;
+        case "Tj": case "TJ": case "'": case '"':
+          addFont(gs.font,page);
+          if(gs.tr!==3 && gs.tr!==7) paint([0,2,4,6].includes(gs.tr), [1,2,5,6].includes(gs.tr));
+          break;
+        case "sh": { const sh=get(get(res,"Shading"), a[0].name); if(sh) use(space(get(sh.dict||sh,"ColorSpace"),res),page); break; }
+        case "Do": {
+          const x = xo(a[0].name);
+          if(!x) break;
+          const t = nameOf(get(x.dict,"Subtype"));
+          if(t==="Image"){ image(x.dict,res,page,gs.ctm); if(String(get(x.dict,"ImageMask"))==="true") paint(1,0); }
+          else if(t==="Form") form(x, gs);
+          break;
+        }
+        case "INLINE": {
+          const d = {}; for(let j=0;j+1<a.length;j+=2) if(a[j].name) d[a[j].name]=a[j+1];
+          const cs = d.CS||d.ColorSpace;
+          if(cs && cs.name) use(space(PDFName.of(cs.name),res),page);
+          break;
+        }
+      }
+    });
+  }
+
+  const box = (node,key) => {
+    let v = get(node,key), p = node;
+    while(!v && (key==="MediaBox"||key==="CropBox") && (p=get(p,"Parent"))) v=get(p,key);
+    if(!v) return null;
+    const [a,b,c,d] = v.asArray().map(x=>num(look(x)));
+    return {x:Math.min(a,c), y:Math.min(b,d), w:Math.abs(c-a), h:Math.abs(d-b)};
+  };
+  doc.getPages().forEach((pg, idx) => {
+    const node = pg.node, page = idx+1;
+    const unit = num(get(node,"UserUnit")) || 1;
+    const rot = ((pg.getRotation().angle%360)+360)%360;
+    R.pages.push({media:box(node,"MediaBox"), trim:box(node,"TrimBox"), bleed:box(node,"BleedBox"), unit, rot});
+    const res = node.Resources();
+    try{
+      const c = look(node.get(PDFName.of("Contents")));
+      const parts = c instanceof PDFArray ? c.asArray().map(look) : c ? [c] : [];
+      const chunks = parts.map(data);
+      const all = new Uint8Array(chunks.reduce((s,x)=>s+x.length+1,0));
+      let o=0; chunks.forEach(x=>{ all.set(x,o); o+=x.length; all[o++]=10; });
+      run(all, res, page, {ctm:[unit,0,0,unit,0,0]}, new Set());
+    }catch(e){ console.error(e); R.errors.add(page); }
+    const an = get(node,"Annots");
+    if(an) an.asArray().forEach(r=>{ const t=nameOf(get(look(r),"Subtype")); if(t && t!=="Link" && t!=="Popup") R.annots++; });
+  });
+  const ocgs = get(get(doc.catalog,"OCProperties"),"OCGs");
+  if(ocgs) ocgs.asArray().forEach(r=>{ const n=get(look(r),"Name"); if(n&&n.decodeText) R.layers.push(n.decodeText()); });
+  return R;
+}
+
+/* ---------- 判定 ---------- */
+const item = (level,title,text,help) => ({level,title,text,help});
+const pageList = arr => { const a=[...new Set(arr)]; return "第 "+a.slice(0,10).join("、")+(a.length>10?" …":"")+" 頁"; };
+
+function bleedCheck(R, size){
+  const res = R.pages.map(p=>{
+    const u=p.unit, W=mm(p.media.w*u), H=mm(p.media.h*u);
+    const near=(a,b)=>Math.abs(a-b)<=TOL;
+    const fit=(w,h,a,b)=>(near(w,a)&&near(h,b))||(near(w,b)&&near(h,a));
+    const t=p.trim;
+    const hasTrim = t && (p.media.w-t.w>0.5 || p.media.h-t.h>0.5);
+    if(hasTrim){
+      const tw=mm(t.w*u), th=mm(t.h*u), b=p.bleed||p.media;
+      const min=mm(Math.min(t.x-b.x, t.y-b.y, b.x+b.w-t.x-t.w, b.y+b.h-t.y-t.h)*u);
+      if(size && !fit(tw,th,...size)) return ["bad",`裁切框為 ${tw.toFixed(1)}×${th.toFixed(1)}mm，與成品尺寸不符`];
+      return min>=BLEED-TOL ? ["ok",`成品 ${tw.toFixed(1)}×${th.toFixed(1)}mm，出血 ${min.toFixed(1)}mm`] : ["bad",`出血只有 ${Math.max(0,min).toFixed(1)}mm，需要 ${BLEED}mm`];
+    }
+    const s=`頁面 ${W.toFixed(1)}×${H.toFixed(1)}mm`;
+    if(!size) return ["warn",`${s}，檔案沒有裁切框資訊，請在上方填寫成品尺寸後重新上傳`];
+    const [w,h]=size, x=2*BLEED;
+    if(fit(W,H,w+x,h+x)) return ["ok",`${s}，等於成品加四邊 ${BLEED}mm`];
+    if(fit(W,H,w,h)) return ["bad",`${s}，與成品尺寸相同，沒有出血`];
+    if((W>w+x&&H>h+x)||(W>h+x&&H>w+x)) return ["warn",`${s}，比「成品＋出血」大，可能含裁切標記或留白，請人工確認`];
+    return ["bad",`${s}，應為 ${w+x}×${h+x}mm`];
+  });
+  const rank={ok:0,warn:1,bad:2};
+  const level=res.reduce((m,r)=>rank[r[0]]>rank[m]?r[0]:m,"ok");
+  const bad=res.map((r,i)=>[r,i+1]).filter(([r])=>r[0]===level);
+  return item(level,"尺寸與出血",`${pageList(bad.map(x=>x[1]))}：${bad[0][0][1]}`, level==="ok"?null:"bleed");
+}
+
+function judge(R, size){
+  const out=[];
+  const fonts=[...R.fonts.values()], missing=fonts.filter(f=>!f.embedded);
+  if(missing.length) out.push(item("bad","字型未嵌入",missing.map(f=>`${f.name}（${pageList(f.pages)}）`).join("；"),["embed","wordPdf","outline","pdfOutline"]));
+  else if(fonts.length) out.push(item("warn","字型未轉外框（已嵌入）",fonts.map(f=>f.name).join("、")+"。已嵌入可印刷；若要避免跑字，建議轉外框。",["outline","pdfOutline"]));
+  else out.push(item("ok","字型","沒有使用中的字型（已轉外框，或文字已是圖片）"));
+
+  if(R.rgb.size||R.lab.size) out.push(item("bad","色彩含 RGB／Lab",pageList([...R.rgb,...R.lab])+" 有未轉 CMYK 的物件或圖片","color"));
+  else out.push(item("ok","色彩","未偵測到 RGB 或 Lab"));
+
+  out.push(bleedCheck(R,size));
+
+  const imgs=R.images.filter(i=>!i.mask);
+  const low=imgs.filter(i=>i.dpi<MIN_DPI-5);
+  if(low.length){
+    const min=Math.min(...low.map(i=>i.dpi));
+    out.push(item(min<LOW_DPI?"bad":"warn","圖片解析度偏低",`${pageList(low.map(i=>i.page))}，最低約 ${min}dpi（建議 ${MIN_DPI}dpi）`,"dpi"));
+  } else out.push(item("ok","圖片解析度",imgs.length?`圖片皆達 ${MIN_DPI}dpi 左右`:"沒有點陣圖片"));
+
+  if(R.spots.size) out.push(item("warn","含特別色",[...R.spots].join("、")+"。若不是後加工版或指定專色，請轉成 CMYK。","color"));
+  if(R.whiteOP) out.push(item("bad","白色物件設了疊印","白色疊印在印刷時會消失。Illustrator：視窗 > 屬性，取消「疊印填色」。"));
+  if(R.annots) out.push(item("warn","含註解或表單物件",`共 ${R.annots} 個，可能印不出來，請移除或平面化。`));
+  if(R.errors.size) out.push(item("warn","部分內容無法解析",pageList(R.errors)+"，請交由印前人員確認。"));
+  return out;
+}
+
+function finishCheck(wanted, files){
+  return wanted.map(k=>{
+    const re=FINISH[k];
+    const file=files.length>1 && files.find(f=>re.test(f.name));
+    if(file) return item("ok",k,`找到獨立檔案：${file.name}（請確認尺寸、位置與印刷檔一致）`);
+    for(const f of files){
+      const spot=f.R && [...f.R.spots].find(s=>re.test(s));
+      if(spot) return item("ok",k,`${f.name} 內有特別色「${spot}」`);
+      const layer=f.R && f.R.layers.find(s=>re.test(s));
+      if(layer) return item("warn",k,`${f.name} 內有圖層「${layer}」，請確認該圖層只放後加工圖形`,"finish");
+    }
+    return item("bad",k,"沒有找到獨立的圖層、特別色或檔案","finish");
+  });
+}
+
+/* ---------- 圖片檔 ---------- */
+async function analyzeImage(file, buf, size){
+  const b=new Uint8Array(buf), v=new DataView(buf);
+  let cmyk=false;
+  if(b[0]===0xFF&&b[1]===0xD8){
+    let i=2;
+    while(i+9<b.length && b[i]===0xFF){
+      const m=b[i+1];
+      if(m>=0xC0&&m<=0xCF&&![0xC4,0xC8,0xCC].includes(m)){ cmyk=b[i+9]===4; break; }
+      i+=2+v.getUint16(i+2);
+    }
+  }
+  const isPNG=b[0]===0x89&&b[1]===0x50;
+  let w,h;
+  if(isPNG){ w=v.getUint32(16); h=v.getUint32(20); }
+  else { const bm=await createImageBitmap(file); w=bm.width; h=bm.height; }
+  const out=[cmyk?item("ok","色彩","CMYK 圖檔"):item("bad","色彩不是 CMYK","此圖檔是 RGB 或灰階","color")];
+  if(size){
+    const long=Math.max(...size)+2*BLEED, short=Math.min(...size)+2*BLEED;
+    const dpi=Math.round(Math.min(Math.max(w,h)/(long/25.4), Math.min(w,h)/(short/25.4)));
+    out.push(item(dpi>=MIN_DPI-5?"ok":dpi>=LOW_DPI?"warn":"bad","解析度",`${w}×${h} 像素，印成含出血尺寸約 ${dpi}dpi`,dpi<MIN_DPI-5?"dpi":null));
+    const diff=Math.abs(Math.max(w,h)/Math.min(w,h)-long/short);
+    out.push(item(diff<0.01?"warn":"bad","尺寸與出血",diff<0.01?`長寬比符合 ${long}×${short}mm，出血內容請目視確認`:`長寬比不符合含出血尺寸 ${long}×${short}mm`,"bleed"));
+  } else out.push(item("warn","尺寸與解析度",`${w}×${h} 像素，請填寫成品尺寸後重新上傳`));
+  return out;
+}
+
+/* ---------- 預覽 ---------- */
+async function preview(buf, R, size, host){
+  if(!window.pdfjsLib) return;
+  pdfjsLib.GlobalWorkerOptions.workerSrc="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+  const pdf=await pdfjsLib.getDocument({data:buf, isEvalSupported:false, cMapUrl:"https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/cmaps/", cMapPacked:true}).promise;
+  for(let n=1;n<=Math.min(pdf.numPages,8);n++){
+    const page=await pdf.getPage(n), p=R.pages[n-1];
+    const base=page.getViewport({scale:1});
+    const vp=page.getViewport({scale:360/Math.max(base.width,base.height)});
+    const c=document.createElement("canvas"); c.width=vp.width; c.height=vp.height;
+    const g=c.getContext("2d");
+    await page.render({canvasContext:g, viewport:vp}).promise;
+    // 裁切線（紅）
+    let t=p.trim && (p.media.w-p.trim.w>0.5) ? p.trim : null;
+    if(!t && size){
+      const u=p.unit, m=p.media;
+      let [w,h]=size.map(v=>v*72/25.4/u);
+      if((w>h)!==(m.w>m.h)) [w,h]=[h,w];
+      if(m.w>w+1 && m.h>h+1) t={x:m.x+(m.w-w)/2, y:m.y+(m.h-h)/2, w, h};
+    }
+    if(t){
+      const [x1,y1,x2,y2]=vp.convertToViewportRectangle([t.x,t.y,t.x+t.w,t.y+t.h]);
+      g.strokeStyle="#e11d48"; g.setLineDash([5,3]); g.strokeRect(Math.min(x1,x2),Math.min(y1,y2),Math.abs(x2-x1),Math.abs(y2-y1));
+    }
+    const f=document.createElement("figure"); f.append(c, Object.assign(document.createElement("figcaption"),{textContent:`第 ${n} 頁`})); host.append(f);
+  }
+}
+
+/* ---------- 介面 ---------- */
+const render = items => items.map(i=>{
+  const icon={ok:"✔ 合格",warn:"⚠ 請確認",bad:"✘ 不合格"}[i.level];
+  const help=[].concat(i.help||[]).map(k=>`<details ${i.level==="bad"?"open":""}><summary>${HELP[k][0]}</summary><ul>${HELP[k][1].map(x=>`<li>${esc(x)}</li>`).join("")}${k==="wordPdf"?`<li><a href="https://yuejiaprint.blogspot.com/2012/02/wordpdf.html" target="_blank" rel="noopener">查看岳佳部落格圖文教學</a></li>`:""}</ul></details>`).join("");
+  return `<div class="item ${i.level}"><b>${icon}｜${esc(i.title)}</b><div>${esc(i.text)}</div>${help}</div>`;
+}).join("");
+
+let report="", job=0;
+async function handle(list){
+  if(!list.length) return;
+  const my=++job;
+  const out=$("#out"), st=$("#status"); out.innerHTML=""; report=""; $("#copy").hidden=true;
+  if(!window.PDFLib){ st.textContent="檢查元件載入失敗，請確認網路連線後重新整理。"; return; }
+  const w=parseFloat($("#w").value), h=parseFloat($("#h").value);
+  const size = w>0&&h>0 ? [w,h] : null;
+  const wanted=[...document.querySelectorAll("#fin input:checked")].map(e=>e.value);
+  const files=[];
+  const log=(title,items)=>{ report+=`\n【${title}】\n`+items.map(i=>`${{ok:"合格",warn:"請確認",bad:"不合格"}[i.level]}｜${i.title}：${i.text}`).join("\n")+"\n"; };
+  for(const file of list){
+    st.textContent=`檢查中：${file.name} …`;
+    const card=document.createElement("section"); card.className="card";
+    const rec={name:file.name}; files.push(rec);
+    // 後加工專用檔只檢查尺寸，不套用印刷色彩規則
+    const isFinish = list.length>1 && wanted.some(k=>FINISH[k].test(file.name));
+    let items, buf, R;
+    try{
+      buf=await file.arrayBuffer();
+      if(/\.(jpe?g|png)$/i.test(file.name)) items=await analyzeImage(file,buf,size);
+      else {
+        R=rec.R=await analyzePDF(buf.slice(0));
+        items=isFinish ? [bleedCheck(R,size)] : judge(R,size);
+        if(isFinish && (R.rgb.size||R.fonts.size)) items.push(item("warn","後加工版內容","建議只保留 K100 圖形，文字請轉外框","finish"));
+      }
+    }catch(e){
+      console.error(e);
+      items=[item("bad","無法讀取檔案", /encrypt/i.test(e.message)?"PDF 有密碼或權限保護，請移除後重新上傳。":"請確認是正常的 PDF；AI 檔請在存檔時勾選「建立 PDF 相容檔案」。")];
+    }
+    if(my!==job) return;
+    card.innerHTML=`<h2>${esc(file.name)}</h2>${render(items)}`;
+    out.append(card); log(file.name,items);
+    if(R){
+      const pv=document.createElement("div"); pv.className="pv"; card.append(pv);
+      try{ await preview(buf,R,size,pv); }catch(e){ console.error(e); pv.textContent="預覽無法顯示，檢查結果仍然有效。"; }
+      if(pv.children.length) pv.insertAdjacentHTML("beforebegin","<p class='sub'>預覽（紅色虛線為裁切位置）：請確認底色超出紅線、文字沒有貼近紅線。</p>");
+    }
+  }
+  if(my!==job) return;
+  if(wanted.length){
+    const items=finishCheck(wanted,files);
+    out.insertAdjacentHTML("afterbegin",`<section class="card"><h2>後加工版</h2>${render(items)}</section>`);
+    log("後加工版",items);
+  }
+  report="岳佳印刷設計 送印檢查報告"+report+"\n※ 自動檢查僅供初步參考，仍以印前人員確認為準。";
+  st.textContent="檢查完成。自動檢查僅供初步參考，仍以印前人員確認為準。";
+  $("#copy").hidden=false;
+}
+
+$("#fin").innerHTML=Object.keys(FINISH).map(k=>`<label><input type="checkbox" value="${k}"> ${k}</label>`).join("");
+$("#file").onchange=e=>{ handle([...e.target.files]); e.target.value=""; };
+const drop=$("#drop");
+["dragover","dragenter"].forEach(t=>drop.addEventListener(t,e=>{e.preventDefault();drop.classList.add("on")}));
+["dragleave","drop"].forEach(t=>drop.addEventListener(t,e=>{e.preventDefault();drop.classList.remove("on")}));
+drop.addEventListener("drop",e=>handle([...e.dataTransfer.files]));
+$("#copy").onclick=async()=>{
+  try{ await navigator.clipboard.writeText(report); $("#copy").textContent="已複製"; }
+  catch(e){ prompt("請手動複製：",report); }
+  setTimeout(()=>$("#copy").textContent="複製檢查報告",2000);
+};
+</script>
+</body>
+</html>
